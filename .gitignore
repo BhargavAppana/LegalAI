@@ -1,18 +1,11 @@
-# Python
 .venv/
 venv/
 __pycache__/
 *.pyc
-
-# Environment variables and API keys
 .env
 .env.*
 !.env.example
-
-# Frontend
 node_modules/
 dist/
 .vite/
-
-# Logs
 *.log
