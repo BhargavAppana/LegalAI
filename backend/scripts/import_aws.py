@@ -12,18 +12,27 @@ from services.ingestion import ingest_pdf, MAX_PDF_SIZE
 
 BUCKET="indian-supreme-court-judgments"
 
-def key_for(path,year):
-    raw=str(path).strip()
-    prefix=f"data/pdf/year={year}/english/"
-    raw=raw.removeprefix(f"s3://{BUCKET}/").removeprefix("/")
-    if raw.startswith(prefix) and raw.endswith(".pdf") and ".." not in raw.split("/"):
-        return raw
-    # Dataset version may provide a filename or another safe path ending in the filename.
-    filename=raw.rsplit("/",1)[-1]
-    if not re.fullmatch(r"[^/\\]+\.pdf",filename,re.I) or filename in {".",".."}:
-        return None
-    return prefix+filename
+def key_for(path, year):
+    raw = str(path).strip()
 
+    if not raw or raw in {"nan", "None", "<NA>"}:
+        return None
+
+    prefix = f"data/pdf/year={year}/english/"
+    raw = raw.removeprefix(f"s3://{BUCKET}/").removeprefix("/")
+
+    # Metadata contains identifiers such as 2023_15_808_820.
+    if re.fullmatch(r"\d{4}_\d+_\d+_\d+", raw):
+        if not raw.startswith(f"{year}_"):
+            return None
+        return prefix + raw + "_EN.pdf"
+
+    # Also support already complete PDF filenames.
+    filename = raw.rsplit("/", 1)[-1]
+    if not re.fullmatch(r"[^/\\]+\.pdf", filename, re.I):
+        return None
+
+    return prefix + filename
 def main():
     import boto3
     from botocore import UNSIGNED

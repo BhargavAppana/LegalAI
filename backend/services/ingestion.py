@@ -16,7 +16,7 @@ def split_page(text):
 def ingest_pdf(data, title, domain, kind, court=None, year=None, citation=None, source_url=None):
     if domain not in {"criminal","family"} or kind not in {"judgment","statute"}:
         raise ValueError("Invalid domain or document kind")
-    if len(data) > MAX_PDF_SIZE or not data.startswith(b"%PDF-"):
+    if len(data) > MAX_PDF_SIZE or b"%PDF-" not in data[:1024]:
         raise ValueError("Upload a valid PDF under 20 MB.")
     digest = hashlib.sha256(data).hexdigest()
     with db() as con:
