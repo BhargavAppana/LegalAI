@@ -1,13 +1,16 @@
 import json
+import os
+import secrets
 import uuid
 from contextlib import asynccontextmanager
 from typing import Literal
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile, Query
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field, HttpUrl
 from config import DATA_DIR, ORIGINS
-from database import db, init_db
+from database import db, init_v2
 from services.ingestion import ingest_pdf, MAX_PDF_SIZE
 from services import memory, retrieval, research
 
@@ -16,14 +19,21 @@ Kind = Literal["judgment", "statute"]
 
 @asynccontextmanager
 async def lifespan(app):
-    init_db()
+    init_v2()
     yield
 
-app = FastAPI(title="Legal AI", version="0.1.0", lifespan=lifespan)
+bearer=HTTPBearer(auto_error=False)
+def authorize(credentials: HTTPAuthorizationCredentials | None = Depends(bearer)):
+    expected=os.getenv("LOCAL_API_TOKEN","")
+    if expected and (credentials is None or not secrets.compare_digest(credentials.credentials.encode(),expected.encode())):
+        raise HTTPException(401,"Missing or invalid API token",headers={"WWW-Authenticate":"Bearer"})
+
+app = FastAPI(title="Legal AI", version="2.0.0", lifespan=lifespan,dependencies=[Depends(authorize)])
 app.add_middleware(CORSMiddleware, allow_origins=[o.strip() for o in ORIGINS],
-                   allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
+                   allow_methods=["GET", "POST", "DELETE"], allow_headers=["Content-Type","Authorization"])
 
 class ResearchRequest(BaseModel):
+    workspace_id: str | None = None
     question: str = Field(min_length=3, max_length=6000)
     domain: Domain
 
@@ -114,6 +124,11 @@ def search(q: str = Query(...,min_length=2,max_length=6000),
 
 @app.post("/api/research")
 def create_research(body: ResearchRequest):
+    if body.workspace_id:
+        from services.common import workspace
+        ws = workspace(body.workspace_id)
+        if ws["domain"] != body.domain:
+            raise HTTPException(400,"Workspace domain mismatch")
     try:
         result = research.run_research(body.question,body.domain)
     except Exception as e:
@@ -123,6 +138,8 @@ def create_research(body: ResearchRequest):
     with db() as con:
         con.execute("INSERT INTO research(id,domain,question,response_json) VALUES (?,?,?,?)",
                     (research_id,body.domain,body.question,json.dumps(result)))
+        if body.workspace_id:
+            con.execute("INSERT INTO workspace_research VALUES (?,?)",(body.workspace_id,research_id))
     return result
 
 @app.get("/api/history")
@@ -173,3 +190,46 @@ def reflect_memory(body: ResearchRequest):
                 "notice":"Memory reflection is not verified legal evidence."}
     except Exception as e:
         raise HTTPException(503,"Hindsight unavailable or disabled. Check .env.") from e
+
+from routers import workspaces, trials, catalogue
+app.include_router(workspaces.router)
+app.include_router(trials.router)
+app.include_router(catalogue.router)
+
+@app.get("/api/research/{research_id}/export",tags=["Research"])
+def export_research(research_id:str):
+    from services.common import row_or_404
+    from fastapi.responses import PlainTextResponse
+    with db() as con:
+        row=row_or_404(con,"SELECT * FROM research WHERE id=?",(research_id,),"Research not found")
+    result=json.loads(row["response_json"])
+    lines=["# Legal research brief", "", row["question"], "", "## Findings"]
+    for f in result.get("findings",[]):
+        lines.extend(["",f"- {f['text']} (source IDs: {', '.join(map(str,f['chunk_ids']))})"])
+    lines.extend(["","## Sources"])
+    for s in result.get("sources",[]):
+        lines.extend(["",f"- [{s['chunk_id']}] {s['title']} — PDF page {s['page']}",
+                      f"  {s.get('source_url') or s.get('pdf_url','')}","",s["text"]])
+    lines.extend(["","## Limitations",result.get("limitations",""),result.get("notice","Research aid only; verify sources.")])
+    return PlainTextResponse("\n".join(lines),media_type="text/markdown",
+        headers={"Content-Disposition":f'attachment; filename="research-{research_id}.md"'})
+
+@app.get("/api/research/{research_id}/pdf",tags=["Research"])
+def export_research_pdf(research_id:str):
+    import fitz
+    import textwrap
+    from fastapi.responses import Response
+    markdown=export_research(research_id).body.decode("utf-8")
+    # PDF text uses a built-in Latin font. Markdown export retains all original Unicode.
+    lines=[]
+    for line in markdown.splitlines():
+        lines.extend(textwrap.wrap(line,width=90,replace_whitespace=False,drop_whitespace=True) or [""])
+    with fitz.open() as pdf:
+        for offset in range(0,len(lines),46):
+            page=pdf.new_page(width=595,height=842)
+            page.insert_text((42,35),"Legal AI | Research brief",fontsize=12)
+            for i,line in enumerate(lines[offset:offset+46]):
+                page.insert_text((42,62+i*16),line,fontsize=9,fontname="helv")
+            page.insert_text((42,817),f"Page {offset//46+1} | AI research aid; verify sources",fontsize=9)
+        data=pdf.tobytes()
+    return Response(data,media_type="application/pdf",headers={"Content-Disposition":f'attachment; filename="research-{research_id}.pdf"'})

@@ -6,3 +6,5 @@ python-multipart
 hindsight-client
 google-genai
 httpx
+langchain
+langchain-google-genai

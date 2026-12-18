@@ -1,6 +1,6 @@
 import hashlib
 import uuid
-import re
+import sqlite3
 import fitz
 from config import DATA_DIR
 from database import db
@@ -14,6 +14,8 @@ def split_page(text):
             if len(words[i:i+240]) >= 12]
 
 def ingest_pdf(data, title, domain, kind, court=None, year=None, citation=None, source_url=None):
+    if domain not in {"criminal","family"} or kind not in {"judgment","statute"}:
+        raise ValueError("Invalid domain or document kind")
     if len(data) > MAX_PDF_SIZE or not data.startswith(b"%PDF-"):
         raise ValueError("Upload a valid PDF under 20 MB.")
     digest = hashlib.sha256(data).hexdigest()
@@ -46,6 +48,13 @@ def ingest_pdf(data, title, domain, kind, court=None, year=None, citation=None, 
                 (doc_id,title,domain,kind,court,year,citation,source_url,dest.name,digest))
             con.executemany("INSERT INTO chunks(document_id,page,text) VALUES (?,?,?)",
                             [(doc_id,p,t) for p,t in passages])
+    except sqlite3.IntegrityError:
+        dest.unlink(missing_ok=True)
+        with db() as con:
+            existing=con.execute("SELECT id FROM documents WHERE content_hash=? AND domain=?",(digest,domain)).fetchone()
+        if existing:
+            return {"document_id":existing["id"],"status":"already_indexed"}
+        raise
     except Exception:
         dest.unlink(missing_ok=True)
         raise
