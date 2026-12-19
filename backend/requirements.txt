@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+python-dotenv
+pymupdf
+python-multipart
+hindsight-client
+google-genai
+httpx
+langchain
+langchain-google-genai
