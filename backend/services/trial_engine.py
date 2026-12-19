@@ -161,7 +161,15 @@ def argue(trial_id,event,text,chunk_ids=None):
             reply=call_role(role,t,text,history+[user_message]+replies,combined if role=="judge" else evidence,event)
             replies.append(reply)
     except Exception as exc:
-        raise HTTPException(502,"AI simulation failed; no turn was saved. Check model configuration.") from exc
+        import traceback
+
+        print("AI SIMULATION ERROR:", type(exc).__name__)
+        traceback.print_exc()
+
+        raise HTTPException(
+            502,
+            "AI simulation failed; no turn was saved. Check model configuration."
+        ) from exc
     # Optimistic version check prevents concurrent turns overwriting state.
     with db() as con:
         changed=con.execute("UPDATE trials SET round=round+1,version=version+1 WHERE id=? AND version=? AND status='active' AND round<max_rounds",(trial_id,t["version"])).rowcount
